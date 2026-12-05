@@ -861,7 +861,12 @@ export async function continueParkedMainTurn(
   }
   try {
     const current = ctx.sessionManager;
-    const sessionManager = current instanceof SessionManager ? current : SessionManager.open(sessionFile);
+    // Pass the session directory explicitly: since pi 1.8.0, `open()` without it
+    // derives new sessions (/new, /fork, /clone) from the session's cwd default
+    // instead of the opened file's folder.
+    const sessionManager = current instanceof SessionManager
+      ? current
+      : SessionManager.open(sessionFile, current?.getSessionDir?.());
     const cwd = sessionManager.getCwd();
     const agentDir = getAgentDir();
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.isProjectTrusted?.() ?? true });

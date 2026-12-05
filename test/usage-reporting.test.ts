@@ -19,6 +19,7 @@ vi.mock("../src/agent-runner.js", async () => {
 
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import { registerAgents } from "../src/agent-types.js";
+import { appendDetachedUsage } from "../src/entry/manager-setup.js";
 import subagentsExtension from "../src/index.js";
 import { addUsage } from "../src/usage.js";
 import { ctx, flush, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
@@ -197,6 +198,55 @@ describe("reporting subagent usage back to the parent session", () => {
     expect(reported).toHaveLength(1);
     expect(reported[0].cost.total).toBe(0.002);
     expect(reported[0].totalTokens).toBe(10);
+  });
+
+  describe("detached agents and pi >= 1.8 appendUsage", () => {
+    const usage = {
+      input: 7,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 10,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+    };
+
+    it("records a detached agent's spend on the session, with provider and model", () => {
+      // Background/detached agents have no inline tool result, so the footer and
+      // session stats only see their spend through `pi.appendUsage`.
+      const appendUsage = vi.fn();
+      const record = {
+        type: "explore",
+        session: { model: { provider: "acme", id: "m1" } },
+      } as any;
+
+      expect(appendDetachedUsage({ appendUsage } as any, record, usage as any)).toBe(true);
+      expect(appendUsage).toHaveBeenCalledWith({
+        kind: "subagent",
+        provider: "acme",
+        model: "m1",
+        usage,
+        note: "explore",
+      });
+    });
+
+    it("falls back to the canonical provider/id when no session model is attached", () => {
+      const appendUsage = vi.fn();
+      const record = { type: "explore", invocation: { modelId: "acme/m1" } } as any;
+
+      expect(appendDetachedUsage({ appendUsage } as any, record, usage as any)).toBe(true);
+      expect(appendUsage.mock.calls[0][0]).toMatchObject({ provider: "acme", model: "m1" });
+    });
+
+    it("returns false on older pi, so the caller keeps the next-call fallback", () => {
+      const record = { type: "explore", session: { model: { provider: "acme", id: "m1" } } } as any;
+      expect(appendDetachedUsage({} as any, record, usage as any)).toBe(false);
+    });
+
+    it("returns false when the model is unknown, leaving the spend to the pool", () => {
+      const appendUsage = vi.fn();
+      expect(appendDetachedUsage({ appendUsage } as any, { type: "explore" } as any, usage as any)).toBe(false);
+      expect(appendUsage).not.toHaveBeenCalled();
+    });
   });
 
   it("counts a nested child's spend once, on the top-level agent's report", async () => {

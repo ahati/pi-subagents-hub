@@ -12,8 +12,41 @@ import { toSubagentInfo } from "../subagent-info.js";
 import type { AgentRecord, JoinMode } from "../types.js";
 import type { AgentActivity, AgentWidget } from "../ui/agent-widget.js";
 import type { FleetList } from "../ui/fleet-list.js";
-import { type PendingUsagePool, toReportedUsage } from "../usage.js";
+import { type PendingUsagePool, type ReportedUsage, toReportedUsage } from "../usage.js";
 import { buildNotificationDetails, createActivityTracker, formatTaskNotification } from "./renderers.js";
+
+type SessionUsageAppender = (record: {
+  kind: string;
+  provider: string;
+  model: string;
+  usage: ReportedUsage;
+  note?: string;
+}) => void;
+
+/**
+ * Record a detached agent's spend on the session (pi >= 1.8).
+ *
+ * A background or cross-extension agent has no inline tool result to carry its
+ * usage, so `pi.appendUsage` is the only path into the footer's cost and the
+ * session stats. Returns false when pi is older, or the model is unknown, so
+ * the caller can fall back to the pool the next tool result carries.
+ */
+export function appendDetachedUsage(pi: ExtensionAPI, record: AgentRecord, usage: ReportedUsage): boolean {
+  const appendUsage = (pi as ExtensionAPI & { appendUsage?: SessionUsageAppender }).appendUsage;
+  if (typeof appendUsage !== "function") return false;
+  try {
+    const model = record.session?.model;
+    const canonical = record.invocation?.modelId;
+    const slash = canonical?.indexOf("/") ?? -1;
+    const provider = model?.provider ?? (slash > 0 ? canonical?.slice(0, slash) : undefined);
+    const modelId = model?.id ?? (slash > 0 ? canonical?.slice(slash + 1) : undefined);
+    if (!provider || !modelId) return false;
+    appendUsage.call(pi, { kind: "subagent", provider, model: modelId, usage, note: record.type });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface ManagerSetupDeps {
   pi: ExtensionAPI;
@@ -251,8 +284,16 @@ export function createManagerSetup(deps: ManagerSetupDeps) {
       compactionCount: record.compactionCount,
     });
   }, (record, usage) => {
-    if (isReportUsageEnabled()) pendingUsage.add(usage);
+    const report = isReportUsageEnabled();
     const reported = toReportedUsage(usage);
+    // Foreground agents report through their tool result, which pi counts.
+    // Background and detached agents have no such surface: pi >= 1.8 records
+    // their spend on the session directly, and older versions fall back to the
+    // pool that the next tool result carries.
+    const appended = report && record.isBackground !== false && reported
+      ? appendDetachedUsage(pi, record, reported)
+      : false;
+    if (report && !appended) pendingUsage.add(usage);
     if (!reported) return;
     const invocation = record.invocation;
     try {
