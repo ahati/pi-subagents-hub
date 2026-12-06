@@ -48,6 +48,8 @@ export interface WorkflowToolDeps {
   setWorkflowsDisabledByCollision: () => void;
   isWorktreeIsolationEnabled: () => boolean;
   isSchedulingEnabled: () => boolean;
+  /** Reload agent files from disk, so a run spawns children from the file as it is now (#483). */
+  reloadCustomAgents: () => void;
   /** Track a detached run until it settles, for the headless drain. */
   trackRun?: (run: Promise<void>) => void;
 }
@@ -72,6 +74,7 @@ export async function runWorkflowTask(
   manager: AgentManager,
   agentActivity: Map<string, AgentActivity>,
   task: WorkflowTask,
+  reloadCustomAgents: () => void,
 ): Promise<void> {
   /**
    * Announce on the bus, and never fail the run for it.
@@ -91,6 +94,9 @@ export async function runWorkflowTask(
 
   announce("subagents:workflow_started", () => ({ ...toWorkflowInfo(task), ...workflowArgs(task) }));
   try {
+    // Pick up agent files edited mid-session, as the Agent tool and RPC spawns do
+    // (#483). Once per run rather than per child, so a fan-out costs one sweep.
+    reloadCustomAgents();
     const result = await runWorkflow({
       script: task.script,
       args: task.args,
@@ -166,11 +172,12 @@ export interface RelaunchWorkflowDeps {
   widget: AgentWidget;
   fleet: FleetList;
   outbox: CompletionOutbox;
+  reloadCustomAgents: () => void;
   entry: PausedWorkflowEntry;
 }
 
 export async function relaunchWorkflowFromEntry(deps: RelaunchWorkflowDeps): Promise<boolean> {
-  const { pi, ctx, manager, agentActivity, workflowTasks, widget, fleet, outbox, entry } = deps;
+  const { pi, ctx, manager, agentActivity, workflowTasks, widget, fleet, outbox, reloadCustomAgents, entry } = deps;
   let meta: WorkflowMeta;
   try {
     meta = extractMeta(entry.script).meta;
@@ -212,7 +219,7 @@ export async function relaunchWorkflowFromEntry(deps: RelaunchWorkflowDeps): Pro
   widget.update();
   fleet.update();
 
-  void runWorkflowTask(pi, ctx, manager, agentActivity, task).then(() =>
+  void runWorkflowTask(pi, ctx, manager, agentActivity, task, reloadCustomAgents).then(() =>
     notifyWorkflowFinished(task, widget, fleet, outbox),
   );
 
@@ -230,6 +237,7 @@ export function createWorkflowTool(deps: WorkflowToolDeps) {
     agentActivity,
     isWorktreeIsolationEnabled,
     isSchedulingEnabled,
+    reloadCustomAgents,
     trackRun,
   } = deps;
   // A headless parent drains on this promise: it must outlive the tool call.
@@ -390,7 +398,7 @@ export function createWorkflowTool(deps: WorkflowToolDeps) {
       widget.update();
       fleet.update();
 
-      void startRun(runWorkflowTask(pi, ctx, manager, agentActivity, task).then(() => notifyWorkflowFinished(task, widget, fleet, outbox)));
+      void startRun(runWorkflowTask(pi, ctx, manager, agentActivity, task, reloadCustomAgents).then(() => notifyWorkflowFinished(task, widget, fleet, outbox)));
 
       return {
         content: [{
@@ -472,6 +480,7 @@ export function runWorkflowFlag(
   outbox: CompletionOutbox,
   isWorkflowsEnabled: () => boolean,
   state: { workflowFlagHandled: boolean },
+  reloadCustomAgents: () => void,
   trackRun?: (run: Promise<void>) => void,
   isSessionEnded?: () => boolean,
 ): void {
@@ -528,7 +537,7 @@ export function runWorkflowFlag(
   // uses, so the model can react — under `-p` the headless drain keeps the run
   // open until then.
   const workflowName = meta.name;
-  const run = runWorkflowTask(pi, ctx, manager, agentActivity, task).then(() => {
+  const run = runWorkflowTask(pi, ctx, manager, agentActivity, task, reloadCustomAgents).then(() => {
     // Stopped by session_shutdown: the session is gone, so there is no card to
     // save and no model to tell.
     if (isSessionEnded?.()) return;

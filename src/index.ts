@@ -504,6 +504,7 @@ export default function (pi: ExtensionAPI) {
         widget,
         fleet,
         outbox,
+        reloadCustomAgents: () => reloadCustomAgents(),
         entry,
       }),
   };
@@ -552,6 +553,7 @@ export default function (pi: ExtensionAPI) {
     },
     isWorktreeIsolationEnabled,
     isSchedulingEnabled,
+    reloadCustomAgents: () => reloadCustomAgents(),
     trackRun: trackWorkflowRun,
   });
 
@@ -881,7 +883,7 @@ export default function (pi: ExtensionAPI) {
           fleet.update();
         },
       }, collisionsState),
-      runWorkflowFlag: (c) => runWorkflowFlag(pi, c, manager, agentActivity, workflowTasks, widget, fleet, outbox, isWorkflowsEnabled, flagState, trackWorkflowRun, () => sessionEnded),
+      runWorkflowFlag: (c) => runWorkflowFlag(pi, c, manager, agentActivity, workflowTasks, widget, fleet, outbox, isWorkflowsEnabled, flagState, () => reloadCustomAgents(), trackWorkflowRun, () => sessionEnded),
       onSessionTeardown,
       registerMentionProvider: (c) => registerMentionProvider(c, mentionHookDeps, mentionState),
       spawnTopLevel,

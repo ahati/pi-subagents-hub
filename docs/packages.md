@@ -71,7 +71,7 @@ pi install /path/to/my-subagents     # local checkout, for development
 pi install ./my-subagents -l         # project scope, into .pi/settings.json
 ```
 
-A local-path install is not copied, so an edit to the agent file is live on the next `Agent` call — the fastest authoring loop.
+A local-path install is not copied, so an edit to the agent file is live on the next `Agent` call or workflow run — the fastest authoring loop.
 
 ### Entry syntax
 
@@ -191,7 +191,7 @@ A declared `.md` agent is strictly less privileged than what the same package al
 
 **It appears but a different one runs.** A local file of the same name outranks it. `/agents` shows the badge of whichever won — `•` project, `◦` global, `▪` package.
 
-**Edits to the package file do nothing.** Agents reload on every `Agent` call, so a local-path install picks up edits immediately. An npm or git install is a copy under `~/.pi/agent/{npm,git}/`; edit the source and reinstall, or install the local path during development.
+**Edits to the package file do nothing.** Agents reload on every `Agent` call and workflow run, so a local-path install picks up edits immediately. An npm or git install is a copy under `~/.pi/agent/{npm,git}/`; edit the source and reinstall, or install the local path during development.
 
 **A file over 1 MB is skipped.** Package files are third-party content re-read on every spawn, so there is a per-file ceiling, matching Claude Code's for plugin agents. Local files are unbounded.
 
