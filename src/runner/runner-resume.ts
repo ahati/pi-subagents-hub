@@ -36,6 +36,9 @@ export async function resumeAgent(
   const prompt = typeof promptOrOptions === "string" ? promptOrOptions : undefined;
   const options: ResumeAgentOptions = typeof promptOrOptions === "string" ? optionsArg! : promptOrOptions;
   clearDurableContextUsage(session);
+  // A durable run that compacted wrote Pi's compaction entry but leaves its raw transcript in memory: continue from
+  // the summary, as Pi does after its own compactions, not from the whole history.
+  if (session.sessionManager?.buildSessionProjection?.().entries[0]?.sourceEntry.type === "compaction") session.refreshContext();
   const startLen = session.messages.length;
   const collector = collectResponseText(session);
   const cleanupAbort = forwardAbortSignal(session, options.signal);

@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentManager } from "../src/agent-manager.js";
 
 vi.mock("../src/agent-runner.js", async () => ({
   ...await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js"),
@@ -9,7 +13,6 @@ vi.mock("../src/worktree.js", () => ({
   isWorktreeIsolationEnabled: () => true,
 }));
 
-import { AgentManager } from "../src/agent-manager.js";
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import { createAskAnswerTools, createNestedSubagentTools } from "../src/nested-tools.js";
 import { createGetResultTool } from "../src/tools/inspect-tools.js";
@@ -89,6 +92,48 @@ describe("manager reliability regressions", () => {
     await manager.getRecord(middleId)!.promise;
     topRun.resolve(outcome());
     await manager.getRecord(topId)!.promise;
+  });
+
+  it("reopens a nested child whose record is gone from its saved session, under its own id", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nested-reopen-"));
+    const topRun = deferred<Awaited<ReturnType<typeof runAgent>>>();
+    try {
+      const parentFile = join(dir, "orchestrator.jsonl");
+      const childFile = join(dir, "implementer.jsonl");
+      const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+      writeFileSync(parentFile, line({ type: "session", id: "p" }) + line({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: "Agent ID: 2e152674-61da-4c4" }] } }));
+      writeFileSync(childFile, line({ type: "session", id: "c", parentSession: parentFile }) + line({ type: "session_info", name: "general-purpose#2e152674" }));
+      vi.mocked(runAgent).mockReturnValueOnce(topRun.promise).mockResolvedValueOnce({ ...outcome(), responseText: "picked up" });
+      const topId = manager.spawn(pi, ctx, "X", "go", { description: "orchestrator", isBackground: true });
+      const [agent] = createNestedSubagentTools({
+        manager, pi, parentAgentId: topId, depth: 1, maxSubagentDepth: 3, allowedSubagents: "all", configCwd: ctx.cwd,
+      });
+      // The parent's record names its session file; the tool context is a fallback.
+      manager.getRecord(topId)!.sessionFile = parentFile;
+
+      const result = await agent.execute("resume", {
+        resume: "2e152674-61da-4c4", prompt: "Continue", description: "continue", subagent_type: "general-purpose",
+      }, undefined, undefined, ctx);
+
+      expect(result.content[0].text).toContain("Agent ID: 2e152674-61da-4c4");
+      expect(result.content[0].text).toContain("picked up");
+      expect(vi.mocked(runAgent).mock.calls[1][3]).toMatchObject({ resumeSessionFile: childFile });
+      expect(manager.getRecord("2e152674-61da-4c4")).toMatchObject({ parentAgentId: topId, status: "completed" });
+
+      const foreign = createNestedSubagentTools({
+        manager, pi, parentAgentId: topId, depth: 1, maxSubagentDepth: 3, allowedSubagents: "all", configCwd: ctx.cwd,
+      })[0];
+      manager.getRecord(topId)!.sessionFile = undefined;
+      const elsewhere = { ...ctx, sessionManager: { getSessionFile: () => join(dir, "another-parent.jsonl") } };
+      const refused = await foreign.execute("resume", {
+        resume: "2e152674-61da-4c9", prompt: "Continue", description: "continue", subagent_type: "general-purpose",
+      }, undefined, undefined, elsewhere);
+      expect(refused.isError).toBe(true);
+      expect(vi.mocked(runAgent)).toHaveBeenCalledTimes(2);
+    } finally {
+      topRun.resolve(outcome());
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns promptly from background gate resume and sends its prompt", async () => {

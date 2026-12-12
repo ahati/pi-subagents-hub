@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Harness } from "@earendil-works/pi-durable";
+import { createReadTool } from "@earendil-works/pi-durable/tools";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -69,6 +71,18 @@ vi.mock("@earendil-works/pi-durable", async (importOriginal) => {
       })),
     },
   };
+});
+
+// The read tool's image processor: a tagged stub, so the wiring can be asserted
+// without loading Photon's WebAssembly.
+const subagentImageProcessor = vi.hoisted(() => ({ kind: "photon-images" }));
+vi.mock("../src/runner/subagent-images.js", () => ({
+  subagentImages: vi.fn(async () => subagentImageProcessor),
+}));
+
+vi.mock("@earendil-works/pi-durable/tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@earendil-works/pi-durable/tools")>();
+  return { ...actual, createReadTool: vi.fn(actual.createReadTool) };
 });
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
@@ -197,6 +211,11 @@ import {
 } from "../src/agent-runner.js";
 import { compileJsonSchema } from "../src/workflow/json-schema.js";
 
+/** The settings the latest durable harness was opened with. */
+function harnessSettings(): Record<string, unknown> {
+  return vi.mocked(Harness.open).mock.calls.at(-1)?.[1].settings as Record<string, unknown>;
+}
+
 /** The most recent session built by `createSession` — read by `lastToolsPassed()`. */
 let lastSession: ReturnType<typeof createSession>["session"] | undefined;
 
@@ -288,6 +307,92 @@ beforeEach(() => {
 });
 
 describe("agent-runner final output capture", () => {
+  it("gives the subagent's read tool the image processor, so oversized images are shrunk", async () => {
+    const { session } = createSession("OK");
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(vi.mocked(createReadTool)).toHaveBeenCalledWith({ images: subagentImageProcessor });
+  });
+
+  it("compacts the child on Pi's compaction settings for its model, not pi-durable's defaults", async () => {
+    const { session } = createSession("OK");
+    const getCompactionSettings = vi.fn(() => ({ enabled: true, reserveTokens: 75000, keepRecentTokens: 20000 }));
+    Object.assign(session, { settingsManager: { getCompactionSettings } });
+    createAgentSession.mockResolvedValue({ session });
+    const model = { provider: "openjail-llm", id: "qwen3.8" };
+
+    await runAgent({ ...ctx, model }, "Explore", "go", { pi });
+
+    expect(getCompactionSettings).toHaveBeenCalledWith(model);
+    expect(harnessSettings()).toMatchObject({ compaction: { enabled: true, reserveTokens: 75000, keepRecentTokens: 20000 } });
+  });
+
+  it("leaves pi-durable's compaction defaults when Pi's settings cannot be read", async () => {
+    const { session } = createSession("OK");
+    Object.assign(session, {
+      settingsManager: {
+        getCompactionSettings: () => {
+          throw new Error("Invalid compaction.reserveTokens setting");
+        },
+      },
+    });
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    expect(harnessSettings()).not.toHaveProperty("compaction");
+  });
+
+  it("seeds a resumed history one turn per entry, so compaction can cut inside it", async () => {
+    const { session } = createSession("OK");
+    const prior = [
+      { role: "user", content: [{ type: "text", text: "task" }] },
+      { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }] },
+      { role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "file" }] },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+      { role: "user", content: [{ type: "text", text: "more" }] },
+    ];
+    session.messages.push(...prior);
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    const harness = await vi.mocked(Harness.open).mock.results.at(-1)?.value;
+    const conversation = await harness.root.mock.results[0].value;
+    const writes = conversation.submit.mock.calls.map((call: any[]) => call[0]).filter((input: any) => input.type === "write");
+    expect(writes.map((input: any) => input.entry)).toEqual([
+      { kind: "hub.history", model: [prior[0]] },
+      { kind: "hub.history", model: [prior[1], prior[2]] },
+      { kind: "hub.history", model: [prior[3]] },
+      { kind: "hub.history", model: [prior[4]] },
+    ]);
+  });
+
+  it("seeds a compacted session from Pi's projection, the summary first, not the raw transcript", async () => {
+    const { session } = createSession("OK");
+    const summary = { role: "user", content: [{ type: "text", text: "SUMMARY" }] };
+    const kept = { role: "assistant", content: [{ type: "text", text: "kept" }] };
+    session.messages.push({ role: "user", content: [{ type: "text", text: "raw" }] }, kept);
+    Object.assign(session, {
+      sessionManager: {
+        ...session.sessionManager,
+        buildSessionProjection: () => ({
+          entries: [{ sourceEntry: { type: "compaction", id: "c1" }, messages: [summary] }, { sourceEntry: { type: "message", id: "m2" }, messages: [kept] }],
+          messages: [summary, kept],
+        }),
+      },
+    });
+    createAgentSession.mockResolvedValue({ session });
+
+    await runAgent(ctx, "Explore", "go", { pi });
+
+    const harness = await vi.mocked(Harness.open).mock.results.at(-1)?.value;
+    const conversation = await harness.root.mock.results[0].value;
+    const writes = conversation.submit.mock.calls.map((call: any[]) => call[0]).filter((input: any) => input.type === "write");
+    expect(writes.map((input: any) => input.entry.model)).toEqual([[summary], [kept]]);
+  });
   it("returns the final assistant text even when no text_delta events were streamed", async () => {
     const { session } = createSession("LOCKED");
     createAgentSession.mockResolvedValue({ session });
@@ -644,6 +749,24 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 
     expect(result.failure).toBeUndefined();
     expect(result.responseText).toBe("did the work"); // walk-back fallback preserved
+  });
+
+  it("resumeAgent continues from Pi's compaction-aware context when the session holds a compaction", async () => {
+    const { session } = createSession("");
+    const refreshContext = vi.fn();
+    const projection = (first: string) => ({ entries: [{ sourceEntry: { type: first, id: "e1" }, messages: [] }], messages: [] });
+    Object.assign(session, { refreshContext, sessionManager: { ...session.sessionManager, buildSessionProjection: () => projection("compaction") } });
+    session.prompt = vi.fn(async () => {
+      expect(refreshContext).toHaveBeenCalledTimes(1);
+      session.messages.push({ role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop" });
+    }) as any;
+
+    await resumeAgent(session as any, "Continue", { type: "Explore" });
+    expect(session.prompt).toHaveBeenCalled();
+
+    Object.assign(session, { sessionManager: { ...session.sessionManager, buildSessionProjection: () => projection("message") } });
+    await resumeAgent(session as any, "Again", { type: "Explore" });
+    expect(refreshContext).toHaveBeenCalledTimes(1);
   });
 
   it("resumeAgent applies the same rule", async () => {

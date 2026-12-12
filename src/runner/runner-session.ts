@@ -10,6 +10,7 @@ import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
   type AgentSession,
+  calculateContextTokens,
   convertToLlm,
   createAgentSession,
   DefaultResourceLoader,
@@ -20,6 +21,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
+  type CompactionSettings,
   type Conversation,
   type Cursor,
   createRegistry,
@@ -80,6 +82,7 @@ import {
   type SessionToolLoadout,
 } from "./runner-tools.js";
 import type { RunOptions, RunResult } from "./runner-types.js";
+import { subagentImages } from "./subagent-images.js";
 
 interface CreateSessionParams {
   ctx: ExtensionContext;
@@ -285,7 +288,7 @@ async function createDurableRegistryAndSession(params: CreateSessionParams): Pro
 
   // Option B: Install CodingTools with live activity forwarding
   const rawCodingTools = [
-    createReadTool(),
+    createReadTool({ images: await subagentImages() }),
     createWriteTool(),
     createEditTool(),
     createBashTool(),
@@ -398,6 +401,62 @@ function orderCommittedToolResults(
     start = end;
   }
   return ordered;
+}
+
+/**
+ * Pi's compaction settings (`compaction` in settings.json, the model's `modelOverrides` entry first) for the durable
+ * run, which otherwise compacts on pi-durable's own defaults (16384 reserved): `reserveTokens` is the room a reply
+ * gets, and pi-ai's request cap leaves even less near the threshold. pi-durable's background compaction keeps its
+ * default lead. Nothing (pi-durable's defaults) when the settings cannot be read.
+ */
+function piCompactionFor(
+  session: AgentSession,
+  model: Parameters<AgentSession["settingsManager"]["getCompactionSettings"]>[0],
+): { compaction?: CompactionSettings } {
+  try {
+    const { enabled, reserveTokens, keepRecentTokens } = session.settingsManager.getCompactionSettings(model);
+    return { compaction: { enabled, reserveTokens, keepRecentTokens } };
+  } catch {
+    return {};
+  }
+}
+
+/** A durable history entry and the Pi entry its first message came from, when known. */
+interface HistoryEntry {
+  model: Message[];
+  piEntryId?: string;
+}
+
+/**
+ * The prior transcript as durable entries: one per user message and one per assistant message with the results of its
+ * calls, so compaction can cut inside a resumed history (pi-durable cuts only between entries). Pi's compaction-aware
+ * projection is the source when it holds a compaction or matches the session's messages, so each entry knows its Pi
+ * entry (a later compaction's first kept entry) and a resume starts from the last summary, not the whole transcript.
+ */
+function historyEntries(session: AgentSession, priorMessages: AgentMessage[]): HistoryEntry[] {
+  const projection = session.sessionManager.buildSessionProjection?.();
+  const projected = projection
+    && (projection.entries[0]?.sourceEntry.type === "compaction" || projection.messages.length === priorMessages.length)
+    ? projection.entries.map((entry) => ({ messages: entry.messages, piEntryId: entry.sourceEntry.id as string | undefined }))
+    : [{ messages: priorMessages, piEntryId: undefined }];
+  const entries: HistoryEntry[] = [];
+  for (const { messages, piEntryId } of projected) {
+    for (const message of messages.length > 0 ? convertToLlm(messages) : []) {
+      if (message.role === "toolResult" && entries.length > 0) entries[entries.length - 1].model.push(message);
+      else entries.push({ model: [message], piEntryId });
+    }
+  }
+  return entries;
+}
+
+/** The summary text of a durable compaction entry, without the wrapper Pi adds back around its own summaries. */
+function compactionSummary(message: Message): string {
+  const text = typeof message.content === "string"
+    ? message.content
+    : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  const prefix = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+  const suffix = "\n</summary>";
+  return text.startsWith(prefix) && text.endsWith(suffix) ? text.slice(prefix.length, -suffix.length) : text;
 }
 
 /**
@@ -763,7 +822,7 @@ async function executeDurableAgentPrompt(
       registry,
       // No host remains to restart queued inputs after this runner returns.
       // Settle them explicitly if a preceding run fails instead of hanging wait().
-      settings: { afterFailedRun: "withdraw" },
+      settings: { afterFailedRun: "withdraw", ...piCompactionFor(session, toolLoadout.model ?? ctx.model) },
       env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? effectiveCwd }),
     },
     baseContext,
@@ -804,6 +863,11 @@ async function executeDurableAgentPrompt(
   const persistedEntries = new Set<EntryId>();
   const persistedMessageOffsets = new Map<EntryId, number>();
   const committedMessages: typeof session.messages = [];
+  // Durable entry -> the Pi entry holding its first message, so a durable compaction's first kept entry maps to Pi's.
+  const piEntryIds = new Map<EntryId, string>();
+  const seededPiEntryIds: (string | undefined)[] = [];
+  const seededSeen = new Map<EntryId, number>();
+  const compactions = new Map<EntryId, EntryRecord>();
 
   async function drainCommitted() {
     if (!conversation) return;
@@ -814,8 +878,16 @@ async function executeDurableAgentPrompt(
       const page = await conversation.entries({ order: "ascending" }, 200, cursor, BACKGROUND_CONTEXT);
       for (const entry of page.items) {
         if (persistedEntries.has(entry.id)) continue;
-        if (entry.kind !== "hub.history") {
-          if (entry.kind === "pi.compaction") clearDurableContextUsage(session);
+        if (entry.kind === "hub.history") {
+          // Seeds are the conversation's hub.history entries, in the order they were written.
+          if (!seededSeen.has(entry.id)) seededSeen.set(entry.id, seededSeen.size);
+          const piEntryId = seededPiEntryIds[seededSeen.get(entry.id) ?? -1];
+          if (piEntryId !== undefined) piEntryIds.set(entry.id, piEntryId);
+        } else {
+          if (entry.kind === "pi.compaction") {
+            clearDurableContextUsage(session);
+            compactions.set(entry.id, entry);
+          }
           const messages = entry.model ?? [];
           for (let index = persistedMessageOffsets.get(entry.id) ?? 0; index < messages.length; index++) {
             const message = messages[index];
@@ -829,7 +901,31 @@ async function executeDurableAgentPrompt(
 
     // The transcript is append-only, so a result can only be placed correctly before it is appended.
     for (const { entryId, index, message } of orderCommittedToolResults(appends, committedMessages)) {
-      session.sessionManager.appendMessage(message);
+      // A durable compaction becomes Pi's own compaction entry, so Pi's context (and a later resume) starts from the
+      // summary; without a mapped first kept entry it stays a plain message, as before.
+      const head = compactions.get(entryId)?.head;
+      const firstKept = head === undefined ? undefined : piEntryIds.get(head);
+      let tokensBefore = 0;
+      // The current drain's commits are the newest: a compaction's tokens come from the latest assistant before it,
+      // which a same-drain turn only reaches through committedMessages — session.messages lags by one drain.
+      for (let i = committedMessages.length - 1; firstKept !== undefined && i >= 0; i--) {
+        const prior = committedMessages[i];
+        if (prior.role === "assistant" && prior.usage) {
+          tokensBefore = calculateContextTokens(prior.usage);
+          break;
+        }
+      }
+      for (let i = session.messages.length - 1; firstKept !== undefined && tokensBefore === 0 && i >= 0; i--) {
+        const prior = session.messages[i];
+        if (prior.role === "assistant" && prior.usage) {
+          tokensBefore = calculateContextTokens(prior.usage);
+          break;
+        }
+      }
+      const piEntryId = firstKept === undefined
+        ? session.sessionManager.appendMessage(message)
+        : session.sessionManager.appendCompaction(compactionSummary(message), firstKept, tokensBefore);
+      if (!piEntryIds.has(entryId) && typeof piEntryId === "string") piEntryIds.set(entryId, piEntryId);
       committedMessages.push(message);
       persistedMessageOffsets.set(entryId, index + 1);
     }
@@ -881,11 +977,9 @@ async function executeDurableAgentPrompt(
 
     // Seed actual normalized transcript entries, retaining roles, tool arguments and images.
     // Seeded entries are never replayed into Pi's already persisted transcript.
-    if (priorMessages.length > 0) {
-      await conversation.submit({
-        type: "write",
-        entry: { kind: "hub.history", model: convertToLlm(priorMessages) },
-      }, baseContext);
+    for (const { model, piEntryId } of priorMessages.length > 0 ? historyEntries(session, priorMessages) : []) {
+      seededPiEntryIds.push(piEntryId);
+      await conversation.submit({ type: "write", entry: { kind: "hub.history", model } }, baseContext);
     }
     const steeringMode = session.agent.steeringMode;
     const followUpMode = session.agent.followUpMode;

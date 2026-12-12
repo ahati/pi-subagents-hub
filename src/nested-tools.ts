@@ -19,6 +19,7 @@ import {
 import { loadCustomAgents } from "./custom-agents.js";
 import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { consumeTerminalResult, waitForRecord } from "./manager/wait-for-record.js";
+import { findSavedChild } from "./nested-saved-child.js";
 import {
   createOutputFilePath,
   getOutputTranscriptDefault,
@@ -79,6 +80,10 @@ interface NestedSpawnOptions {
   maxSubagentDepth: number;
   configCwd?: string;
   rootSessionId?: string;
+  /** Reopen this saved conversation (a child whose record is gone) instead of starting a new one. */
+  resumeSessionFile?: string;
+  /** The id the reopened child takes back, so the parent's `Agent ID:` keeps naming it. */
+  reclaim?: { id?: string };
 }
 
 export interface NestedAgentManager {
@@ -230,6 +235,68 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     ? formatAgentTypeList(available, name => getAgentConfigIn(registry, name), getToolDescriptionMode() === "compact")
     : "none";
 
+  /**
+   * Resume a child whose record is gone — after a reload, or once this parent was
+   * itself reopened from disk — from the conversation it saved: a session file
+   * next to this parent's whose header names this parent's session as its parent.
+   * It runs in the foreground, as a resume does, and takes its id back when known.
+   */
+  const reopenSavedChild = async (
+    ref: string,
+    prompt: string,
+    maxTurns: number | undefined,
+    signal: AbortSignal | undefined,
+    ctx: ExtensionContext,
+  ) => {
+    // The parent's own file, as its record holds it; the tool context's when the record has none yet.
+    const parentFile = context.manager.getRecord(context.parentAgentId)?.sessionFile ?? ctx.sessionManager?.getSessionFile?.();
+    const saved = findSavedChild(parentFile, ref);
+    if (saved === "ambiguous") {
+      return textResult(`Several saved sessions of this parent share the id prefix "${ref.slice(0, 8)}"; cannot choose one to reopen.`, true);
+    }
+    if (saved === undefined) {
+      return textResult(`Nested agent not found or not owned by this parent: "${ref}".`, true);
+    }
+    const registry = loadRegistry();
+    const type = resolveEnabledTypeIn(registry, saved.type);
+    const allowed = allowedTypesIn(registry);
+    if (type === undefined || (allowed !== undefined && !allowed.has(type))) {
+      return textResult(`Nested agent "${ref}" cannot be reopened: the ${saved.type} agent is no longer available to this parent.`, true);
+    }
+    if (context.depth >= context.maxSubagentDepth) {
+      return textResult(
+        `Nested subagent call blocked (depth=${context.depth}, max=${context.maxSubagentDepth}). Complete the task directly.`,
+        true,
+      );
+    }
+    try {
+      const { record } = await whileWaiting(context, () => context.manager.spawnAndWait(context.pi, ctx, type, prompt, {
+        description: `Resume ${saved.id ?? ref}`,
+        maxTurns: resolveResumeTurnLimit(getAgentConfigIn(registry, type)?.maxTurns, maxTurns, undefined),
+        onAssistantUsage: (usage) => {
+          for (let id: string | undefined = context.parentAgentId; id !== undefined; ) {
+            const ancestor = context.manager.getRecord(id);
+            if (!ancestor) break;
+            addUsage(ancestor.lifetimeUsage, usage);
+            id = ancestor.parentAgentId;
+          }
+        },
+        depth: context.depth + 1,
+        parentAgentId: context.parentAgentId,
+        maxSubagentDepth: context.maxSubagentDepth,
+        configCwd: context.configCwd,
+        rootSessionId: context.manager.getRecord(context.parentAgentId)?.rootSessionId,
+        resumeSessionFile: saved.sessionFile,
+        ...(saved.id !== undefined && { reclaim: { id: saved.id } }),
+        signal,
+      }));
+      consumeTerminalResult(record);
+      return textResult(formatRecord(record, "inline"), record.status === "error");
+    } catch (err) {
+      return textResult(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const agentTool = defineTool({
     name: NESTED_TOOL_NAMES[0],
     label: "Agent",
@@ -258,8 +325,13 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       if (params.resume) {
         const existing = context.manager.getRecord(params.resume);
-        if (!ownsRecord(existing, context.parentAgentId)) {
+        if (existing !== undefined && !ownsRecord(existing, context.parentAgentId)) {
           return textResult(`Nested agent not found or not owned by this parent: "${params.resume}".`, true);
+        }
+        if (existing === undefined) {
+          // Not in memory — a reload, or this parent reopened from disk. Fall
+          // back to the conversation the child saved, when it saved one.
+          return reopenSavedChild(params.resume, params.prompt, params.max_turns, signal, ctx);
         }
         // Frontmatter authoritative, as on the spawn path, then the call's
         // limit, the limit the child was spawned with, and the default. Resolved

@@ -292,7 +292,32 @@ describe("runner reliability with real durable and Pi", () => {
     expect(result.session.messages.some((message) => message.role === "assistant" && JSON.stringify(message.content).includes("before-compaction"))).toBe(true);
     const persisted = result.session.sessionManager.getEntries();
     expect(persisted.some((entry) => entry.type === "message" && JSON.stringify(entry.message).includes("before-compaction"))).toBe(true);
-    expect(persisted.some((entry) => entry.type === "message" && JSON.stringify(entry.message).includes("compact checkpoint"))).toBe(true);
+    expect(persisted.some((entry) => entry.type === "compaction" && entry.summary === "compact checkpoint")).toBe(true);
+  });
+
+  it("records a durable compaction as Pi's compaction entry, so Pi's context starts from the summary", async () => {
+    let turns = 0;
+    const result = await start(async (_index, context) => {
+      const isSummary = context.messages.some((message: any) => message.role === "system" && typeof message.content === "string" && message.content.includes("context summarization assistant"));
+      if (isSummary) return answer("compact checkpoint");
+      turns++;
+      if (turns === 1) return answer("", [{ type: "text", text: "before-compaction" }, { type: "toolCall", id: "pi-read", name: "read", arguments: { path: "missing" } }]);
+      if (turns === 2) return answer("", [{ type: "toolCall", id: "pi-read2", name: "read", arguments: { path: "missing2" } }]);
+      return answer("first answer");
+    }, {
+      durableSettings: { retry: { enabled: false }, compaction: { enabled: true, reserveTokens: 999, keepRecentTokens: 1, backgroundTokens: 0 } } satisfies HarnessSettings,
+    });
+    expect(result.failure).toBeUndefined();
+    const manager = result.session.sessionManager;
+    const compaction = manager.getEntries().find((entry) => entry.type === "compaction");
+    expect(compaction).toMatchObject({ summary: "compact checkpoint" });
+    expect(manager.getEntry(compaction?.type === "compaction" ? compaction.firstKeptEntryId : "")?.type).toBe("message");
+    const context = JSON.stringify(manager.buildSessionProjection().messages);
+    expect(context).toContain("compact checkpoint");
+    expect(context).not.toContain("before-compaction");
+    expect(context).toContain("first answer");
+    result.session.refreshContext();
+    expect(JSON.stringify(result.session.messages)).not.toContain("before-compaction");
   });
 
   it("retries a failed mid-entry append without losing or duplicating messages", async () => {
