@@ -21,9 +21,9 @@ jobs:
       - run: npm run test
       - run: npm run build
 
-  # The peer dependency floor is 1.6.1 — the API baseline the extension targets
-  # (readonly render output, pi-durable 1.6.1's tagged ToolPark) — while the dev
-  # baseline is the current pi, so this job pins the whole family at the floor.
+  # The peer dependency floor is 1.10.0 — the API baseline the extension targets
+  # (readonly render output, pi-durable's tagged ToolPark, pi.appendUsage) — while
+  # the dev baseline is the current pi, so this job pins the whole family at the floor.
   # pi-agent-core, pi-durable and chord are pinned alongside the other three so
   # the floor tree stays single-version: a mixed top-level/nested pi-agent-core
   # splits branded types (AgentMessage, AgentSession) across copies, and
@@ -40,7 +40,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Install floor Pi
-        run: npm install --no-save @earendil-works/pi-coding-agent@1.6.1 @earendil-works/pi-agent-core@1.6.1 @earendil-works/pi-ai@1.6.1 @earendil-works/pi-tui@1.6.1 @earendil-works/pi-durable@1.6.1 @earendil-works/chord@1.6.1
+        run: npm install --no-save @earendil-works/pi-coding-agent@1.10.0 @earendil-works/pi-agent-core@1.10.0 @earendil-works/pi-ai@1.10.0 @earendil-works/pi-tui@1.10.0 @earendil-works/pi-durable@1.10.0 @earendil-works/chord@1.10.0
       - name: Typecheck against floor Pi
         run: npm run typecheck
       - name: Test suite against floor Pi

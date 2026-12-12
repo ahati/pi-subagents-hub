@@ -237,11 +237,6 @@ describe("reporting subagent usage back to the parent session", () => {
       expect(appendUsage.mock.calls[0][0]).toMatchObject({ provider: "acme", model: "m1" });
     });
 
-    it("returns false on older pi, so the caller keeps the next-call fallback", () => {
-      const record = { type: "explore", session: { model: { provider: "acme", id: "m1" } } } as any;
-      expect(appendDetachedUsage({} as any, record, usage as any)).toBe(false);
-    });
-
     it("returns false when the model is unknown, leaving the spend to the pool", () => {
       const appendUsage = vi.fn();
       expect(appendDetachedUsage({ appendUsage } as any, { type: "explore" } as any, usage as any)).toBe(false);
