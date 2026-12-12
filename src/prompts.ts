@@ -152,34 +152,38 @@ ${envBlock}`;
  *
  * Pi renders a prompt as the preamble followed by tagged sections in a fixed order:
  * `tools`, `rules`, `docs` (default preamble only), `addendum`, `project_context`,
- * `skills`, `cwd`, then the sections extensions add during a turn. The child session
- * renders its own `skills` (from its `skills:` setting), its own `cwd` and its own
- * extension sections after the inherited text. Inheriting the parent's copies too
+ * `skills`, then `model` (pi 1.9.1+), `cwd`, then the sections extensions add during a
+ * turn. The child session renders its own `skills` (from its `skills:` setting), its
+ * own `model`, its own `cwd` and its own extension sections after the inherited text. Inheriting the parent's copies too
  * listed them twice, showed the parent's skills to children configured with
  * `skills: false` or a preload list, and left copies that section-editing extensions
  * in the child cannot reach. It also made the result depend on timing:
  * `getSystemPrompt()` includes the extension sections only while the parent's turn
  * runs.
  *
- * Returns the text before the `skills` section, or before the `cwd` section when there
- * are no skills. A prompt without the `cwd` section (for example, a forced prompt) is
- * returned unchanged.
+ * Returns the text before the first of the `skills`, `model` and `cwd` sections. A
+ * prompt without the `cwd` section (for example, a forced prompt) is returned
+ * unchanged.
  *
  * @param rendered  The parent's `ctx.getSystemPrompt()`.
  * @param cwd  The cwd the parent's prompt was rendered with.
  */
 export function inheritableParentPrompt(rendered: string, cwd: string): string {
-  const cwdAt = rendered.lastIndexOf(cwdSection(cwd));
+  const section = cwdSection(cwd);
+  const cwdAt = rendered.lastIndexOf(section);
   if (cwdAt < 0) return rendered;
-  const head = rendered.slice(0, cwdAt);
-  if (!head.endsWith("\n</skills>")) return head;
-  const skillsAt = head.lastIndexOf("\n\n<skills>\n");
-  return skillsAt < 0 ? head : head.slice(0, skillsAt);
+  let head = rendered.slice(0, cwdAt);
+  const model = trailingSection(head, "model");
+  if (model) head = head.slice(0, head.length - model.length);
+  const skills = trailingSection(head, "skills");
+  if (skills) head = head.slice(0, head.length - skills.length);
+  return head;
 }
 
 /**
  * The parent's rendered system prompt without its `cwd` section, for a session that
- * renders its own `cwd` after the prompt it is given and adds nothing else.
+ * renders its own `model` (pi 1.9.1+) and `cwd` after the prompt it is given and adds
+ * nothing else. The parent's `model` section is dropped with the `cwd` one.
  *
  * Everything else is kept, including sections after `cwd` (extension sections present
  * while the parent's turn runs). A prompt without the section (for example, a forced
@@ -191,7 +195,18 @@ export function inheritableParentPrompt(rendered: string, cwd: string): string {
 export function withoutCwdSection(rendered: string, cwd: string): string {
   const section = cwdSection(cwd);
   const at = rendered.lastIndexOf(section);
-  return at < 0 ? rendered : rendered.slice(0, at) + rendered.slice(at + section.length);
+  const withoutCwd = at < 0 ? rendered : rendered.slice(0, at) + rendered.slice(at + section.length);
+  const open = withoutCwd.lastIndexOf("\n\n<model>\n");
+  if (open < 0) return withoutCwd;
+  const close = withoutCwd.indexOf("\n</model>", open);
+  return close < 0 ? withoutCwd : withoutCwd.slice(0, open) + withoutCwd.slice(close + "\n</model>".length);
+}
+
+/** The `<tag>…</tag>` section that ends the prompt, if there is one. */
+function trailingSection(rendered: string, tag: string): string | undefined {
+  if (!rendered.endsWith(`\n</${tag}>`)) return undefined;
+  const open = rendered.lastIndexOf(`\n\n<${tag}>\n`);
+  return open < 0 ? undefined : rendered.slice(open);
 }
 
 /** The `cwd` section as pi renders it after the preceding section. */

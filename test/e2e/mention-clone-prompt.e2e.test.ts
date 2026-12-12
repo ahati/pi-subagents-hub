@@ -188,10 +188,12 @@ describe("mention clone system prompt against a real parent session", () => {
     for (const text of Object.values(parentSections)) expect(count(clonePrompt, text)).toBe(1);
   });
 
-  it("mid-turn with a forced prompt, the clone gets that prompt whole plus its own cwd", async () => {
+  it("mid-turn with a forced prompt, the clone gets that prompt whole plus its own model and cwd", async () => {
     const { parent, clone } = await run("forced");
     expect(parent?.content).toBe(FORCED);
-    expect(Object.keys(clone.sections ?? {})).toEqual(["preamble", "cwd"]);
+    // A forced prompt is opaque — the parent renders no sections. The clone's own
+    // session adds its `model` (pi 1.9.1+) and `cwd` sections after the prompt.
+    expect(Object.keys(clone.sections ?? {})).toEqual(["preamble", "model", "cwd"]);
     expect(clone.sections?.preamble).toBe(FORCED);
   });
 });

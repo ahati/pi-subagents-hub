@@ -376,7 +376,7 @@ export interface SubagentsSettings {
    * exact assembled prompt to project it into another harness without harness leakage).
    *
    * For providers in this list, `ctx.getSystemPrompt()` is passed uncut. All other
-   * providers receive `inheritableParentPrompt` (skills and cwd sections stripped so
+   * providers receive `inheritableParentPrompt` (skills, model and cwd sections stripped so
    * the child session does not duplicate them).
    *
    * Defaults to `["claude-bridge"]`. Set to `[]` to force stripped prompts for all providers.
