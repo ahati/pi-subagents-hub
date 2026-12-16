@@ -9,6 +9,10 @@ check the entries below for behaviour changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Workflow `agent()` calls can opt into `gateMode: "report"` to read a failing gate's verdict instead of failing.** With a `gate`, report mode resolves to `{ answer, gate: { passed, exitCode, output } }`, journals the verdict so a resumed run replays it, and leaves the default fail behavior and journal keys unchanged. The option requires `gate`; any other value is rejected.
+
 ### Fixed
 
 - **Windows test cleanup waits for child processes that still hold a temp directory.** The pause-resume fixture and FleetView TUI e2e test now remove their sandboxes with the async retrying `rm`, preventing an `EBUSY` failure on Windows.

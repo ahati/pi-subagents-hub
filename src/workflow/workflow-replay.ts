@@ -33,12 +33,14 @@ export class WorkflowReplayEngine {
 
   /**
    * Match a cached answer at this structural position and key.
-   * If a schema is specified, re-validates the replayed text.
+   * If a schema is specified, re-validates the replayed text. A report-mode call
+   * also requires the gate outcome, since its return value carries it.
    */
   match(
     path: string,
     key: string,
     compiledSchema?: CompiledSchema,
+    requireGate = false,
   ): WorkflowJournalEntry | undefined {
     if (!this.prefixIntact) return undefined;
     const entry = this.journalByPath.get(path);
@@ -46,7 +48,8 @@ export class WorkflowReplayEngine {
       entry === undefined ||
       entry.key !== key ||
       !entry.ok ||
-      typeof entry.text !== "string"
+      typeof entry.text !== "string" ||
+      (requireGate && entry.gate === undefined)
     ) {
       this.prefixIntact = false;
       return undefined;

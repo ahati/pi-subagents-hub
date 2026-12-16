@@ -80,6 +80,12 @@ export interface WorkflowJournalGate {
    */
   output: string;
   /**
+   * The command's exit code when it ran to completion, `null` when it timed out
+   * or could not start. Absent from entries written by a host that did not
+   * report one.
+   */
+  exitCode?: number | null;
+  /**
    * The directory the command actually ran in.
    *
    * The one thing that distinguishes a gate against the child's worktree from
@@ -109,6 +115,8 @@ export interface JournalKeyInput {
   resume?: string;
   /** Serialized `agent({ schema })`, when the call asked for one. */
   schema?: string;
+  /** `agent({ gateMode })`, when set. */
+  gateMode?: string;
 }
 
 /** Stable hash of a call's payload. Field order is fixed here, not by the caller. */
@@ -128,6 +136,9 @@ export function journalKey(input: JournalKeyInput): string {
     // call keys exactly as it always did, and adding or changing a schema still
     // produces a different key.
     ...(input.schema !== undefined ? [input.schema] : []),
+    // Same reasoning: a mode-less call keys exactly as it always did, and a
+    // report-mode call can never replay a default-mode entry (or the reverse).
+    ...(input.gateMode !== undefined ? [input.gateMode] : []),
   ]);
   return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
 }
@@ -178,7 +189,8 @@ function isGate(value: unknown): value is WorkflowJournalGate {
   return (
     typeof gate.ok === "boolean" &&
     typeof gate.output === "string" &&
-    (gate.cwd === undefined || typeof gate.cwd === "string")
+    (gate.cwd === undefined || typeof gate.cwd === "string") &&
+    (gate.exitCode === undefined || gate.exitCode === null || typeof gate.exitCode === "number")
   );
 }
 
