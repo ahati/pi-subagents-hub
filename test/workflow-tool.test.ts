@@ -649,7 +649,7 @@ describe("createWorkflowHost — abort, resume and gate", () => {
 
     const gate = await host.runGate?.("npm test", { agentId: "wf-agent-0", cwd: "/worktree" });
 
-    expect(gate).toEqual({ ok: true, output: "3 passing", cwd: "/worktree" });
+    expect(gate).toEqual({ ok: true, output: "3 passing", cwd: "/worktree", exitCode: 0 });
     expect(exec.mock.calls[0][2]).toMatchObject({ cwd: "/worktree" });
   });
 
@@ -677,6 +677,7 @@ describe("createWorkflowHost — abort, resume and gate", () => {
       ok: false,
       output: "1 failing",
       cwd: process.cwd(),
+      exitCode: 1,
     });
   });
 
@@ -688,6 +689,7 @@ describe("createWorkflowHost — abort, resume and gate", () => {
 
     expect(gate?.ok).toBe(false);
     expect(gate?.output).toMatch(/timed out/);
+    expect(gate?.exitCode).toBeNull();
   });
 });
 

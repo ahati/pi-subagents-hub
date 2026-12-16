@@ -105,7 +105,7 @@ Re-running normally re-pays for every agent. `resumeFromRunId` avoids that:
 
 > Successful calls match by structural position rather than arrival order. At the first missing, changed, failed or invalid answer, replay stops for the entire run and all subsequent calls run live.
 
-Each settled `agent()` call is journaled beside the script as `<run id>.workflow.jsonl`. The root, each `parallel` thunk, each `pipeline` item's full stage chain, and each nested workflow body number their own calls, so an unchanged pipeline can replay even when its items finish in a different order. A gated call's entry also records the gate's outcome: whether it passed, the tail of its output, and the directory the command ran in.
+Each settled `agent()` call is journaled beside the script as `<run id>.workflow.jsonl`. The root, each `parallel` thunk, each `pipeline` item's full stage chain, and each nested workflow body number their own calls, so an unchanged pipeline can replay even when its items finish in a different order. A gated call's entry also records the gate's outcome: whether it passed, its exit code, the tail of its output, and the directory the command ran in.
 
 Invalidation is deliberately broader than matching: a changed child or sibling can rewrite a file that an unchanged prompt reads, so a miss stops all further replay, not just that branch. Already replayed answers are not revoked.
 
@@ -252,6 +252,7 @@ Spawns one subagent and resolves to its final text — or, with `schema`, to a v
 | `disallowedTools` | string[] | Tools denied to this child, on top of its agent type's own `disallowed_tools`. Claude Code's or pi's spelling (`Write` and `write` both deny); `[]` denies none |
 | `isolation` | `"worktree"` | Run in a throwaway git worktree. Only when agents write files in parallel and would collide — it costs setup time and disk per agent. Only this option decides, as in Claude Code — an agent file's `isolation:` does not apply to workflow children |
 | `gate` | string | A shell command run after the agent finishes; a non-zero exit fails the agent and its output becomes the error |
+| `gateMode` | `"report"` | With `gate`, a failing gate no longer fails the call: it resolves to `{ answer, gate: { passed, exitCode, output } }` instead of the answer alone (with `schema`, `answer` is the validated object). Requires `gate`; omitted keeps the default fail behaviour |
 | `resume` | string | Continue the child that ran under that label instead of starting fresh |
 | `schema` | object | A JSON Schema with an object root. Resolves to the validated object instead of text. Checked against draft-07 before anything spawns, and refused when no value could satisfy it — see the troubleshooting entry |
 
@@ -379,6 +380,16 @@ Recognize it by `gate: 'npm test'` on the fix agent. An LLM judging whether a fi
 
 See [`gated-fix.js`](../examples/workflows/gated-fix.js).
 
+With `gateMode: 'report'` the gate never fails the call: it resolves to `{ answer, gate: { passed, exitCode, output } }` so the script can read why the gate failed and try again until it passes. The gate still runs on every live call and its verdict is journaled, so a resumed run returns the same recorded verdict without re-running the command.
+
+```js
+let result = await agent('Fix the failing test.', { gate: 'npm test', gateMode: 'report' })
+for (let tries = 0; tries < 2 && !result.gate.passed; tries++) {
+  result = await agent(`Fix the failing test; npm test reported:\n${result.gate.output}`, { gate: 'npm test', gateMode: 'report' })
+}
+return result
+```
+
 ### Keep an agent's context instead of re-paying for it
 
 > *"if the tests still fail, tell the same agent what broke and let it try again"*
@@ -412,7 +423,7 @@ The script called `Date.now()`, `new Date()` or `Math.random()`. A script that v
 `meta` is evaluated before the script runs, in an empty context, so it cannot reference anything. Move the dynamic part into the body.
 
 **`agent() opts.<key> is not a recognised option.`**
-A typo, or an option from a different tool. The supported set is `label`, `phase`, `model`, `agentType`, `isolation`, `gate`, `resume`, `effort`, `disallowedTools`, `schema`.
+A typo, or an option from a different tool. The supported set is `label`, `phase`, `model`, `agentType`, `isolation`, `gate`, `gateMode`, `resume`, `effort`, `disallowedTools`, `schema`.
 
 **An agent ran as the wrong type and nothing said so.**
 An `agentType` that names no known agent falls back to `general-purpose` **silently** — unlike the `Agent` tool, which tells you. Option *keys* are validated; option *values* are not. Check the spelling against `/agents`; matching is case-insensitive, and a disabled agent does not count.

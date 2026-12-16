@@ -269,13 +269,13 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
     // `pi.exec` reports a timeout as `killed` with exit code 0, so the code
     // alone would read a killed gate as a passing one.
     if (result.killed) {
-      return { ok: false, output: output || `Gate command timed out: ${command}`, cwd };
+      return { ok: false, output: output || `Gate command timed out: ${command}`, cwd, exitCode: null };
     }
     // `cwd` is returned rather than assumed downstream: this is the only place
     // that knows which directory the command really ran in, and the run's
     // journal needs to record it — a gate against the child's worktree and one
     // against the session's tree are otherwise indistinguishable afterwards.
-    return { ok: result.code === 0, output, cwd };
+    return { ok: result.code === 0, output, cwd, exitCode: result.code };
   }
 
   /**
@@ -445,6 +445,7 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
                   ok: false,
                   output: error instanceof Error ? error.message : String(error),
                   cwd: worktreePath,
+                  exitCode: null,
                 };
               }
             };

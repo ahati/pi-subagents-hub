@@ -359,6 +359,7 @@ const AGENT_OPTIONS = [
   "agentType",
   "isolation",
   "gate",
+  "gateMode",
   "resume",
   "effort",
   "disallowedTools",
@@ -509,6 +510,13 @@ async function agentIn(scope, prompt, opts) {
     throw new Error("agent() opts.isolation must be \\"worktree\\".");
   }
   const gate = optionalText(options.gate, "agent() opts.gate");
+  const gateMode = optionalText(options.gateMode, "agent() opts.gateMode");
+  if (gateMode !== undefined && gateMode !== "report") {
+    throw new Error("agent() opts.gateMode must be \\"report\\".");
+  }
+  if (gateMode !== undefined && gate === undefined) {
+    throw new Error("agent() opts.gateMode requires opts.gate.");
+  }
   const resume = optionalText(options.resume, "agent() opts.resume");
   const effort = optionalText(options.effort, "agent() opts.effort");
   const schema = options.schema;
@@ -599,12 +607,27 @@ async function agentIn(scope, prompt, opts) {
     phaseIndex: phaseIndex,
     phaseTitle: phaseTitle,
     gate: gate,
+    gateMode: gateMode,
     resume: resume,
     effort: effort,
     disallowedTools: disallowedTools,
     schema: schema,
   });
   if (result === undefined || result === null) return null;
+  if (gateMode === "report") {
+    // Report mode sends the answer and the gate's verdict together; both are
+    // parsed into the script's realm so \`instanceof Object\` holds.
+    let answer = result.text;
+    if (schema !== undefined) {
+      try {
+        answer = realmParse(result.text);
+      } catch (error) {
+        logIn(scope, "agent(): the host returned a structured result that is not JSON");
+        return null;
+      }
+    }
+    return realmParse(JSON.stringify({ answer: answer, gate: result.gate }));
+  }
   if (schema === undefined) return result;
   // Parsed with the realm's own JSON.parse so the script gets an object whose
   // prototype is its own — \`x instanceof Object\` and \`x.list instanceof Array\`
