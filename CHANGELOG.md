@@ -9,6 +9,10 @@ check the entries below for behaviour changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Durable subagents now run Pi's extension `context` and `before_provider_request` hooks.** The durable runner bridged extension tools but never emitted request-time extension transforms, so extensions such as ACP context compression could not inject nudges or alter provider payloads in subagents. The runner now invokes both hooks and flushes committed durable transcript entries into the child Pi session first, so handlers see committed durable history before they run.
+
 ## [2026.12.111] - 2026-12-12
 
 ### Changed
