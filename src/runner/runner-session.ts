@@ -28,6 +28,7 @@ import {
   defineExtension,
   type EntryId,
   type EntryRecord,
+  type GenerationHooks,
   GenerationTask,
   Harness,
   hook,
@@ -240,8 +241,6 @@ async function createDurableRegistryAndSession(params: CreateSessionParams): Pro
   // the first prompt; executeDurableAgentPrompt replaces it for the run itself.
   let abortedDuringSetup = false;
   setSessionAbortHandler(session, () => { abortedDuringSetup = true; });
-  const extensionRunnerOf = (): ExtensionRequestHooks | undefined =>
-    (session as unknown as { _extensionRunner?: ExtensionRequestHooks })._extensionRunner;
 
   // Synchronously, on this call stack: a permission extension registers the child
   // here, and must have done so before its own instance loads inside bindExtensions (#332).
@@ -286,27 +285,6 @@ async function createDurableRegistryAndSession(params: CreateSessionParams): Pro
 
   // Durable Registry setup
   const registry = createRegistry();
-  // Emit pi's request-time extension events from the durable generation task,
-  // which replaces pi's native agent loop. Reading the runner lazily matters:
-  // bindExtensions creates it above, after this extension is installed.
-  registry.install(defineExtension({
-    name: "pi-extension-hooks",
-    hooks: [hook(GenerationTask, {
-      beforeRequest: async ({ messages }) => {
-        const runner = extensionRunnerOf();
-        if (!runner?.emitContext) return undefined;
-        if (!(runner.hasHandlers?.("context") || runner.hasHandlers?.("context_with_system"))) return undefined;
-        const replaced = await runner.emitContext(messages);
-        return replaced === messages ? undefined : { messages: replaced as unknown as typeof messages };
-      },
-      beforeProviderRequest: async ({ payload }) => {
-        const runner = extensionRunnerOf();
-        if (!runner?.emitBeforeProviderRequest || !runner.hasHandlers?.("before_provider_request")) return undefined;
-        const replaced = await runner.emitBeforeProviderRequest(payload);
-        return replaced === payload ? undefined : { payload: replaced };
-      },
-    })],
-  }));
   // Shared lifecycle handlers for durable tool bridging
   const toolBridgeOptions = {
     beforeToolCall: (context: any, signal?: AbortSignal) =>
@@ -781,7 +759,8 @@ async function executeDurableAgentPrompt(
               async next() {
                 if (first) {
                   first = false;
-                  await drainCommitted();
+                  if (!syncedBeforeRequest) await drainCommitted();
+                  syncedBeforeRequest = false;
                   if ((session as any).agent?.finishTurn) {
                     await (session as any).agent.finishTurn(
                       { message: activeAssistantMessage ?? { role: "assistant", content: [] }, toolResults: [] },
@@ -891,6 +870,39 @@ async function executeDurableAgentPrompt(
 
   const storage = options.storage ?? new MemoryStorage();
   const baseContext = options.signal ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
+
+  const extensionRunner = (session as unknown as { _extensionRunner?: ExtensionRequestHooks })._extensionRunner;
+  const emitContext = extensionRunner?.emitContext?.bind(extensionRunner);
+  const emitBeforeProviderRequest = extensionRunner?.emitBeforeProviderRequest?.bind(extensionRunner);
+  const hasContextHooks = emitContext !== undefined
+    && (extensionRunner?.hasHandlers?.("context") === true || extensionRunner?.hasHandlers?.("context_with_system") === true);
+  const hasProviderRequestHooks = emitBeforeProviderRequest !== undefined
+    && extensionRunner?.hasHandlers?.("before_provider_request") === true;
+  let syncedBeforeRequest = false;
+  if (hasContextHooks || hasProviderRequestHooks) {
+    // Emit pi's request-time extension events from the durable generation task,
+    // which replaces pi's native agent loop, after syncing the child session so
+    // handlers reading ctx.sessionManager see the committed transcript.
+    const hooks: Partial<GenerationHooks> = {
+      beforeRequest: async ({ messages }) => {
+        await drainCommitted();
+        syncedBeforeRequest = true;
+        if (!hasContextHooks || !emitContext) return undefined;
+        const replaced = await emitContext(messages);
+        return replaced === messages ? undefined : { messages: replaced as unknown as typeof messages };
+      },
+    };
+    if (hasProviderRequestHooks && emitBeforeProviderRequest) {
+      hooks.beforeProviderRequest = async ({ payload }) => {
+        const replaced = await emitBeforeProviderRequest(payload);
+        return replaced === payload ? undefined : { payload: replaced };
+      };
+    }
+    registry.install(defineExtension({
+      name: "pi-extension-hooks",
+      hooks: [hook(GenerationTask, hooks)],
+    }));
+  }
 
   const harness = await Harness.open(
     storage,
