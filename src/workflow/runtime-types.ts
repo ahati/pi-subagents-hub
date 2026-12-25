@@ -196,6 +196,11 @@ export interface WorkflowGateResult {
   /** Combined stdout/stderr, or whatever the host wants surfaced as the failure. */
   output: string;
   /**
+   * The command's exit code, when it ran to completion; `null` when it timed out
+   * or could not start. Absent from hosts that do not report one.
+   */
+  exitCode?: number | null;
+  /**
    * The directory the command actually ran in, when the host knows it.
    *
    * Resolved by the host, which is the only side that knows whether the gate
@@ -204,6 +209,13 @@ export interface WorkflowGateResult {
    * worktree is gone.
    */
   cwd?: string;
+}
+
+/** A `gate` outcome as the script sees it when the call asked for `gateMode: "report"`. */
+export interface WorkflowGateReport {
+  passed: boolean;
+  exitCode: number | null;
+  output: string;
 }
 
 /** The one seam between a workflow and the rest of the extension. */

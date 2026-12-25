@@ -170,7 +170,7 @@ describe("gate on an isolated child", () => {
     expect(gateRuns[0].existed).toBe(true);
     expect(gateRuns[0].sawChildWork).toBe(true);
     expect(result.ok).toBe(true);
-    expect(result.gate).toEqual({ ok: true, output: "3 passing", cwd: worktreePath });
+    expect(result.gate).toEqual({ ok: true, output: "3 passing", cwd: worktreePath, exitCode: 0 });
 
     // …and the copy is still torn down afterwards: verifying it must not keep it.
     expect(existsSync(worktreePath!)).toBe(false);
@@ -196,7 +196,7 @@ describe("gate on an isolated child", () => {
     const worktreePath = manager.listAgents()[0].worktree?.path;
     expect(worktreePath).toBeDefined();
     expect(gateRuns[0].cwd).toBe(worktreePath);
-    expect(entries[0].gate).toEqual({ ok: true, output: "3 passing", cwd: worktreePath });
+    expect(entries[0].gate).toEqual({ ok: true, output: "3 passing", cwd: worktreePath, exitCode: 0 });
   });
 
   it("fails the agent with the gate's output, and still cleans the worktree up", async () => {

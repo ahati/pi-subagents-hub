@@ -51,6 +51,7 @@ import {
   applySchema,
   type CompletedChild,
   derivedLabel,
+  gateReport,
   preview,
   unawaitedLaunchMessage,
   type WorkerMessage,
@@ -303,7 +304,12 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         schema: schemaJson,
       };
       const key = journalKey(keyInput);
-      let replayed = replayEngine.match(payload.path, key, compiledSchema);
+      let replayed = replayEngine.match(
+        payload.path,
+        key,
+        compiledSchema,
+        payload.gateMode === "report",
+      );
       if (replayed !== undefined) {
         const replayedText = replayed.text ?? "";
         const at = Date.now();
@@ -336,7 +342,13 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
           text: replayedText,
           ...(replayed.gate !== undefined ? { gate: replayed.gate } : {}),
         });
-        respond(callId, true, replayedText);
+        respond(
+          callId,
+          true,
+          payload.gateMode === "report" && replayed.gate !== undefined
+            ? { text: replayedText, gate: gateReport(replayed.gate) }
+            : replayedText,
+        );
         return;
       }
 
@@ -501,7 +513,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
                 result = applySchema(result, compiledSchema);
               }
               if (result.ok && payload.gate !== undefined && runGate !== undefined) {
-                const applied = await applyGate(result, payload.gate, agentId, runGate);
+                const applied = await applyGate(result, payload.gate, agentId, runGate, payload.gateMode);
                 result = applied.result;
                 gateOutcome = applied.gate;
               }
@@ -559,7 +571,13 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
               ...resumeMark,
               ...(gateOutcome !== undefined ? { gate: gateOutcome } : {}),
             });
-            respond(callId, true, text);
+            respond(
+              callId,
+              true,
+              payload.gateMode === "report" && gateOutcome !== undefined
+                ? { text, gate: gateReport(gateOutcome) }
+                : text,
+            );
             return;
           }
           // Recorded as a failure rather than left out: a gap would be read as an

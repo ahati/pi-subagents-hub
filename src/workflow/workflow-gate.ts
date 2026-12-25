@@ -8,6 +8,7 @@ import type { WorkflowEntry } from "./progress.js";
 import {
   GATE_OUTPUT_TAIL,
   PREVIEW_LENGTH,
+  WorkflowGateReport,
   WorkflowHost,
   WorkflowSpawnResult,
 } from "./runtime-types.js";
@@ -24,6 +25,8 @@ export interface AgentCallPayload {
   phaseTitle?: string;
   /** Shell command that has to pass before the agent counts as done. */
   gate?: string;
+  /** `"report"` keeps a failing gate from failing the call; absent is the default (fail). */
+  gateMode?: "report";
   /** Label of an earlier child in this run to continue instead of starting one. */
   resume?: string;
   /** Reasoning effort, already validated against pi's thinking levels worker-side. */
@@ -103,6 +106,7 @@ export async function applyGate(
   command: string,
   agentId: string,
   runGate: NonNullable<WorkflowHost["runGate"]>,
+  gateMode?: "report",
 ): Promise<{ result: WorkflowSpawnResult; gate: WorkflowJournalGate }> {
   const outcome =
     result.gate ??
@@ -121,9 +125,12 @@ export async function applyGate(
     ok: outcome.ok,
     output:
       trimmed.length <= GATE_OUTPUT_TAIL ? trimmed : `…${trimmed.slice(trimmed.length - GATE_OUTPUT_TAIL)}`,
+    ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
     ...(outcome.cwd !== undefined ? { cwd: outcome.cwd } : {}),
   };
-  if (outcome.ok) return { result: kept, gate };
+  // Report mode settles the call on the child's own result: the gate's verdict
+  // travels back beside the answer instead of turning it into a failure.
+  if (gateMode === "report" || outcome.ok) return { result: kept, gate };
   const { text: _discarded, ...rest } = kept;
   return {
     result: {
@@ -133,6 +140,11 @@ export async function applyGate(
     },
     gate,
   };
+}
+
+/** The gate outcome as a report-mode call resolves it, alongside its answer. */
+export function gateReport(gate: WorkflowJournalGate): WorkflowGateReport {
+  return { passed: gate.ok, exitCode: gate.exitCode ?? null, output: gate.output };
 }
 
 /**
