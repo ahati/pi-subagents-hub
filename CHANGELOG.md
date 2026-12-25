@@ -12,6 +12,7 @@ check the entries below for behaviour changes.
 ### Fixed
 
 - **Windows test cleanup waits for child processes that still hold a temp directory.** The pause-resume fixture and FleetView TUI e2e test now remove their sandboxes with the async retrying `rm`, preventing an `EBUSY` failure on Windows.
+- **Durable request-time extension hooks see the current transcript.** The durable runner flushes committed transcript entries into the bound Pi session before `context` / `context_with_system` and `before_provider_request` handlers run, so handlers reading `ctx.sessionManager` see the current prompt and history.
 
 ## [2026.12.241] - 2026-12-24
 
