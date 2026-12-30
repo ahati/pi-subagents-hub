@@ -872,6 +872,12 @@ async function executeDurableAgentPrompt(
   const baseContext = options.signal ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
 
   const extensionRunner = (session as unknown as { _extensionRunner?: ExtensionRequestHooks })._extensionRunner;
+  // Handler presence is decided once here, before the run starts — not
+  // re-checked per request as it was when the hooks were installed at session
+  // creation. Every extension binds before createDurableRegistryAndSession
+  // returns, so anything registering a context / before_provider_request
+  // handler only later (from inside another handler) would not be seen; pi
+  // extensions register at factory/load time, so that window does not occur.
   const emitContext = extensionRunner?.emitContext?.bind(extensionRunner);
   const emitBeforeProviderRequest = extensionRunner?.emitBeforeProviderRequest?.bind(extensionRunner);
   const hasContextHooks = emitContext !== undefined
