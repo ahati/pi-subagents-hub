@@ -194,7 +194,7 @@ describe("gateMode: report", () => {
     expect(gateCalls).toHaveLength(1);
   });
 
-  it("(f) still fails a schema answer that does not validate, without running the gate", async () => {
+  it("(g) still fails a schema answer that does not validate, without running the gate", async () => {
     const { host, gateCalls } = stubHost({
       reply: () => ({ ok: true, text: "not json" }),
       gate: () => ({ ok: true, output: "3 passing", exitCode: 0 }),
