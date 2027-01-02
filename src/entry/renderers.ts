@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Container, Markdown, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, Text } from "@earendil-works/pi-tui";
 import { NOTIFICATION_MESSAGE_TYPE } from "../agent-record-entry.js";
 import { getStatusNote } from "../status-note.js";
 import type { AgentRecord, NotificationDetails } from "../types.js";
@@ -194,7 +194,7 @@ export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryDat
 export function registerSubagentRenderers(pi: ExtensionAPI, isShowCost: () => boolean): void {
   pi.registerMessageRenderer<NotificationDetails>(
     NOTIFICATION_MESSAGE_TYPE,
-    (message, { expanded }, theme) => {
+    (message, { expanded, outputPad = 1 }, theme) => {
       const d = message.details;
       if (!d) return undefined;
 
@@ -258,7 +258,10 @@ export function registerSubagentRenderers(pi: ExtensionAPI, isShowCost: () => bo
 
       const all = [d, ...(d.others ?? [])];
       const parts = all.map(renderOne);
-      const entry = new Container();
+      // pi only boxes its own default custom-message rendering; a registered
+      // renderer's component is inserted bare, so this card owns its
+      // `customMessageBg` fill and padding.
+      const entry = new Box(outputPad, 1, (text) => (theme.bg ? theme.bg("customMessageBg", text) : text));
       // A group of agents lands as one notification, and the number a user wants
       // from it is what the batch cost — not four figures to add up by hand.
       // Derived from the per-agent details rather than carried alongside them:
